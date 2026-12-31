@@ -1,3 +1,5 @@
+from datetime import datetime
+
 import pytest
 from typer.testing import CliRunner
 
@@ -5,6 +7,42 @@ from src.time_until import app
 from tests.date_builder import DateBuilder
 
 runner = CliRunner()
+
+# A fixed Monday morning used as "now" for every test. Inputs that only carry a
+# time or a weekday (e.g. "12h25s" or "Friday") are resolved by dateutil relative
+# to the current day/week, so the reference date built from this instant is
+# always in the future - with the real clock it depends on the day and hour at
+# which the test suite happens to run.
+FROZEN_NOW = datetime(2027, 1, 4, 10, 10, 5)
+
+
+class FrozenDateTime(datetime):
+    """datetime replacement whose now() always returns FROZEN_NOW."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return FROZEN_NOW
+
+
+@pytest.fixture(autouse=True)
+def frozen_now(monkeypatch):
+    """Make "now" deterministic for both the CLI and DateBuilder."""
+    monkeypatch.setattr("src.time_until.datetime", FrozenDateTime)
+    monkeypatch.setattr("tests.date_builder.datetime", FrozenDateTime)
+    return FROZEN_NOW
+
+
+def render(date: datetime, date_format: str) -> str:
+    """Apply date_format with strftime().
+
+    Directives that a platform's strftime() rejects (e.g. '%J' on Windows raises
+    ValueError, while glibc writes them literally) are returned as the literal
+    format string, which is what the other platforms produce anyway.
+    """
+    try:
+        return date.strftime(date_format)
+    except ValueError:
+        return date_format
 
 @pytest.fixture
 def default_date_format():
@@ -51,12 +89,13 @@ def small_date_format():
     return "%Y-%m-%d"
 
 @pytest.fixture
-def date_one_year_from_now(default_date_format):
-    one_year_from_now = DateBuilder().with_years_ahead(1).build()
-    return one_year_from_now.strftime(default_date_format)
+def date_with_every_unit_ahead(default_date_format):
+    """A future date whose years, months, days, hours, minutes and seconds all differ from now."""
+    every_unit_ahead = DateBuilder().with_years_ahead(1).with_months_ahead(2).with_days_ahead(3).with_hours_ahead(4).with_minutes_ahead(5).with_seconds_ahead(15).build()
+    return every_unit_ahead.strftime(default_date_format)
 
-def test_successful_future_date_happy_path(date_one_year_from_now):
-    result = runner.invoke(app, [date_one_year_from_now])
+def test_successful_future_date_happy_path(date_with_every_unit_ahead):
+    result = runner.invoke(app, [date_with_every_unit_ahead])
     assert result.exit_code == 0
     assert "month(s)" in result.stdout
     assert "day(s)" in result.stdout
@@ -66,17 +105,37 @@ def test_successful_future_date_happy_path(date_one_year_from_now):
 
 @pytest.mark.parametrize("accepted_format", accepted_date_formats_list())
 def test_successful_future_date_with_different_date_formats(accepted_format):
-    future = DateBuilder().with_years_ahead(2).with_months_ahead(3).with_days_ahead(2).with_hours_ahead(2).with_minutes_ahead(12).with_seconds_ahead(20).build().strftime(accepted_format)
+    future = DateBuilder().with_years_ahead(2).with_months_ahead(3).with_days_ahead(2).with_hours_ahead(2).with_minutes_ahead(12).with_seconds_ahead(20).build()
+    target = render(future, accepted_format)
 
-    result = runner.invoke(app, [future])
+    result = runner.invoke(app, [target])
     assert result.exit_code == 0
     assert "(s)" in result.output
 
 @pytest.mark.parametrize("invalid_format", invalid_date_formats_list())
 def test_failure_future_date_with_different_date_formats(invalid_format):
-    future = DateBuilder().with_years_ahead(2).with_months_ahead(3).with_days_ahead(2).with_hours_ahead(2).with_minutes_ahead(12).with_seconds_ahead(20).build().strftime(invalid_format)
+    future = DateBuilder().with_years_ahead(2).with_months_ahead(3).with_days_ahead(2).with_hours_ahead(2).with_minutes_ahead(12).with_seconds_ahead(20).build()
+    target = render(future, invalid_format)
 
-    result = runner.invoke(app, [future])
+    result = runner.invoke(app, [target])
+    assert result.exception is not None
+    assert result.exit_code == 1
+
+
+def test_successful_time_only_target_later_today():
+    """The README example: '23h' is later than the frozen time (10:10:05).
+
+    dateutil keeps the minute/second of the reference time, so "23h" means
+    23:10:05 today, i.e. 13 hours from the frozen time.
+    """
+    result = runner.invoke(app, ["23h"])
+    assert result.exit_code == 0
+    assert "13 hour(s)" in result.stdout
+
+
+def test_failure_time_only_target_earlier_today():
+    """A time-only target is resolved against today: '9h' is already past at 10:10."""
+    result = runner.invoke(app, ["9h"])
     assert result.exception is not None
     assert result.exit_code == 1
 
@@ -132,8 +191,8 @@ def test_version_option():
     assert result.exit_code == 0
     assert "Version" in result.stdout
 
-def test_version_option_along_other_parameter(date_one_year_from_now):
-    result = runner.invoke(app, [date_one_year_from_now, "--version"])
+def test_version_option_along_other_parameter(date_with_every_unit_ahead):
+    result = runner.invoke(app, [date_with_every_unit_ahead, "--version"])
     assert result.exit_code == 0
     assert "Version" in result.stdout
     assert "seconds" not in result.stdout
@@ -146,8 +205,8 @@ def test_help_option():
     assert "Arguments" in result.stdout
     assert "help" in result.stdout
 
-def test_help_option_along_other_parameter(date_one_year_from_now):
-    result = runner.invoke(app, [date_one_year_from_now, "--help"])
+def test_help_option_along_other_parameter(date_with_every_unit_ahead):
+    result = runner.invoke(app, [date_with_every_unit_ahead, "--help"])
     assert result.exit_code == 0
     assert "Usage" in result.stdout
     assert "help" in result.stdout
