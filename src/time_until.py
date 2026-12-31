@@ -17,9 +17,14 @@ def version_callback(value: bool):
         print(f"time_until CLI Version: {__version__}")
         raise typer.Exit()
 
-def validate_date(target: str):
-    """Validate with the reference date format"""
-    parsed_target = parse(target)
+def validate_date(target: str, reference: Optional[datetime] = None):
+    """Validate with the reference date format.
+
+    Inputs that only carry a time or a weekday (e.g. "23h" or "Friday") are
+    resolved relative to REFERENCE (default: now), so that the result can be
+    compared with the same instant later on.
+    """
+    parsed_target = parse(target, default=reference or datetime.now())
     return (True, parsed_target)
 
 def calculate_delta(origin: datetime, target: datetime):
@@ -54,10 +59,10 @@ def time_until(
     ):
     """Application that calculate time duration until reach a given date."""
 
-    is_valid, parsed_target = validate_date(target)
     rightnow = datetime.now()
+    is_valid, parsed_target = validate_date(target, rightnow)
 
-    if parsed_target < datetime.now():
+    if parsed_target < rightnow:
         raise ValueError("Not possible to calculate duration to a past date or time. Try again with future date OR time.")
 
     if is_valid:
